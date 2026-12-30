@@ -192,6 +192,10 @@ class LargeScaleTerrainConf:
 
     rock_gen_cfgs: list = dataclasses.field(default_factory=list)
 
+    # Wheel tracks pressed into the high resolution DEM: settings of WheelTracksConf (wheel_tracks.py),
+    # e.g. {enabled: True, wheel_radius: 0.13, wheel_width: 0.085}. Off if empty.
+    wheel_tracks: dict = dataclasses.field(default_factory=dict)
+
     def __post_init__(self):
 
         assert type(self.seed) is int, "seed must be an integer."
@@ -474,6 +478,12 @@ class LargeScaleTerrainConf:
 
         assert len(self.starting_position) == 2, "starting_position must be a tuple of length 2."
 
+        self.WTConf_D = {
+            **(self.wheel_tracks or {}),
+            "resolution": self.hr_dem_resolution,
+            "block_size": self.block_size,
+            "num_blocks": self.hr_dem_num_blocks,
+        }
         self.sun_path: str = "/LargeScaleLunar/Sun"
         self.earth_path: str = "/LargeScaleLunar/Earth"
         self.earth_usd_path: str = "assets/USD_Assets/common/Earth.usd"

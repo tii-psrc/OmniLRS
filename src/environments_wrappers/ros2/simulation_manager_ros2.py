@@ -229,6 +229,11 @@ class ROS2_SimulationManager:
                             if self.sim.current_time_step_index >= (self.deform_delay * self.sim.get_physics_dt()):
                                 self.ROSEnvironmentManager.EC.deform_terrain()
                             # self.ROSLabManager.EC.applyTerramechanics()
+                        elif getattr(self.ROSEnvironmentManager.EC, "wheel_tracks_enabled", False):
+                            # LargeScale: wheel tracks pressed into the high resolution DEM
+                            dt = self.sim.get_physics_dt()
+                            if self.sim.current_time_step_index * dt >= self.ROSEnvironmentManager.EC.wheel_tracks_delay:
+                                self.ROSEnvironmentManager.EC.deform_terrain(dt)
                 if not self.ROSEnvironmentManager.monitor_thread_is_alive():
                     logger.debug("Destroying the ROS nodes")
                     self.ROSEnvironmentManager.destroy_node()

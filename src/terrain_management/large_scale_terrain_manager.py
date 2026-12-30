@@ -26,6 +26,7 @@ from src.terrain_management.large_scale_terrain.rock_manager import (
     RockManager,
     RockManagerConf,
 )
+from src.terrain_management.large_scale_terrain.wheel_tracks import WheelTracks, WheelTracksConf
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(format="%(asctime)s %(message)s", datefmt="%m/%d/%Y %I:%M:%S %p")
@@ -46,8 +47,13 @@ class LargeScaleTerrainManager:
         self.is_simulation_alive = is_simulation_alive
         self.close_simulation = close_simulation
         self.last_update_coordinates = None
+        self.wheel_tracks = None
+        self.tracks_dirty = False
+        self.time_since_tracks_refresh = 0.0
+        self.last_clipmap_positions = None
 
     def build_configs(self):
+        self.wheel_tracks_cfg = WheelTracksConf(**self.settings.WTConf_D)
         self.nested_geometric_clipmap_manager_cfg = NestedGeometryClipmapManagerConf(**self.settings.NGCMMConf_D)
         self.mapmanager_cfg = MapManagerConf(**self.settings.MMConf_D)
         self.rock_manager_cfg = RockManagerConf(**self.settings.RMConf_D)
@@ -58,6 +64,47 @@ class LargeScaleTerrainManager:
         self.build_geometry_clipmap_manager()
         self.build_collider_manager()
         self.build_rock_manager()
+        if self.wheel_tracks_cfg.enabled:
+            self.wheel_tracks = WheelTracks(self.wheel_tracks_cfg, self.map_manager.get_hr_coordinates)
+
+    def press_wheel_tracks(
+        self,
+        positions: np.ndarray,
+        yaws: np.ndarray,
+        loads: np.ndarray,
+        dt: float,
+        extra_sinkage: np.ndarray = None,
+    ) -> None:
+        """
+        Presses the tracks of the wheels into the high resolution DEM, and draws the terrain again when
+        there is something new to show (at most every wheel_tracks.refresh_interval seconds).
+
+        Args:
+            positions (np.ndarray): x, y of the wheel centres in the local map (n, 2) (m).
+            yaws (np.ndarray): heading of the wheels (n,) (rad).
+            loads (np.ndarray): vertical wheel loads (n,) (N).
+            dt (float): time since the last call (s).
+            extra_sinkage (np.ndarray): sinkage to add to the static one, e.g. from slip (n,) (m).
+        """
+
+        if self.wheel_tracks is None:
+            return
+        global_positions = np.asarray(positions, dtype=np.float64)[:, :2] + np.asarray(
+            self.settings.starting_position, dtype=np.float64
+        )
+        if self.wheel_tracks.stamp(self.map_manager.get_hr_dem(), global_positions, yaws, loads, extra_sinkage):
+            self.tracks_dirty = True
+        self.time_since_tracks_refresh += dt
+        if (
+            self.tracks_dirty
+            and self.time_since_tracks_refresh >= self.wheel_tracks_cfg.refresh_interval
+            and self.last_clipmap_positions is not None
+        ):
+            self.nested_clipmap_manager.update_fine_DEM_regions(self.wheel_tracks.pop_dirty_regions())
+            fine_position, corrected_coordinates = self.last_clipmap_positions
+            self.nested_clipmap_manager.refresh_fine_clipmap(fine_position, corrected_coordinates)
+            self.tracks_dirty = False
+            self.time_since_tracks_refresh = 0.0
 
     def build_map_manager(self):
         self.map_manager = MapManager(
@@ -207,7 +254,10 @@ class LargeScaleTerrainManager:
 
             # Update the high resolution DEM
             # hr_dem_updated = self.map_manager.update_hr_dem(global_coordinates)
+            old_block = self.map_manager.hr_dem_gen.current_block_coord
             if self.map_manager.hr_dem_gen.update_terrain_data_blocking(global_corrected_coordinates):
+                if self.wheel_tracks is not None:
+                    self.wheel_tracks.on_shift(old_block, self.map_manager.hr_dem_gen.current_block_coord)
                 self.nested_clipmap_manager.update_fine_DEM_buffer()
 
             # self.mesh_position = (
@@ -225,6 +275,7 @@ class LargeScaleTerrainManager:
             # print("max value hr dem", self.map_manager.get_hr_dem().max())
 
             self.nested_clipmap_manager.update_clipmaps(fine_position, coarse_position, corrected_coordinates)
+            self.last_clipmap_positions = (fine_position, corrected_coordinates)
             logger.info("clipmaps updated")
             # The rock DB requires block-aligned coordinates (multiples of block_size).
             # Local frame is offset by `starting_position` which is generally NOT block

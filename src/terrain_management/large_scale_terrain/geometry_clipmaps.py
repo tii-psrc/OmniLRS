@@ -198,6 +198,16 @@ class GeoClipmap:
 
         self.DEM_sampler.update_DEM()
 
+    def update_DEM_regions(self, regions) -> None:
+        """
+        Updates parts of the DEM buffer, after the DEM was changed in place there.
+
+        Args:
+            regions (List[Tuple[int, int, int, int]]): index ranges (i0, i1, j0, j1), end exclusive.
+        """
+
+        self.DEM_sampler.update_DEM_regions(regions)
+
     def update_elevation(self, coordinates: Tuple[float, float]) -> None:
         """
         Update the elevation of the mesh backbone at the given coordinates.
@@ -292,6 +302,24 @@ class DEMSampler:
         if self.acceleration_mode == "gpu":
             with wp.ScopedTimer("update DEM data", active=self.profiling):
                 self.dem_wp.assign(self.dem.ravel())
+
+    def update_DEM_regions(self, regions) -> None:
+        """
+        Update parts of the DEM buffer, after the DEM was changed in place there (wheel tracks).
+        In GPU mode, copies these parts of the DEM to the GPU. In hybrid mode it does nothing.
+
+        Args:
+            regions (List[Tuple[int, int, int, int]]): index ranges (i0, i1, j0, j1), end exclusive.
+        """
+
+        if self.acceleration_mode != "gpu":
+            return
+        with wp.ScopedTimer("update DEM regions", active=self.profiling):
+            width = self.dem.shape[1]
+            for i0, i1, j0, j1 in regions:
+                for i in range(i0, i1):
+                    offset = i * width + j0
+                    wp.copy(self.dem_wp, self.dem_cpu_wp, dest_offset=offset, src_offset=offset, count=j1 - j0)
 
     def initialize_warp_buffers_hybrid_mode(self) -> None:
         """

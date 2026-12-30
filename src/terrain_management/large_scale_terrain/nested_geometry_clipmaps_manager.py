@@ -217,6 +217,30 @@ class NestedGeometryClipmapManager:
 
         self.fine_clipmap_manager.update_DEM_buffer()
 
+    def update_fine_DEM_regions(self, regions) -> None:
+        """
+        Refresh parts of the fine clipmap's copy of the high resolution DEM, after the DEM was changed in
+        place there (wheel tracks).
+
+        Args:
+            regions (List[Tuple[int, int, int, int]]): index ranges (i0, i1, j0, j1), end exclusive.
+        """
+
+        self.fine_clipmap_manager.update_DEM_regions(regions)
+
+    def refresh_fine_clipmap(self, position_fine: Tuple[float, float], mesh_position: Tuple[float, float]) -> None:
+        """
+        Draw the fine clipmap again at the same place, to show changes of the high resolution DEM.
+
+        Args:
+            position_fine (Tuple[float, float]): The coordinates of the robot in the fine clipmap frame. (meters)
+            mesh_position (Tuple[float, float]): The position of the clipmaps' meshes in the world frame. (meters)
+        """
+
+        self.fine_clipmap_manager.update_geoclipmap(
+            np.array(position_fine), np.array([mesh_position[0], mesh_position[1], 0])
+        )
+
     def get_height_and_random_scale(
         self,
         x: np.ndarray,

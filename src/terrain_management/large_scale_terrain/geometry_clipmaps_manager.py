@@ -96,6 +96,16 @@ class GeoClipmapManager:
 
         self._geo_clipmap.update_DEM_buffer()
 
+    def update_DEM_regions(self, regions) -> None:
+        """
+        Updates parts of the DEM buffer of the clipmap, after the DEM was changed in place there.
+
+        Args:
+            regions (List[Tuple[int, int, int, int]]): index ranges (i0, i1, j0, j1), end exclusive.
+        """
+
+        self._geo_clipmap.update_DEM_regions(regions)
+
     def update_geoclipmap(self, position: np.ndarray, mesh_position: np.ndarray) -> None:
         """
         Updates the clipmap with the given position and mesh position.

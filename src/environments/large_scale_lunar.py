@@ -83,6 +83,31 @@ class LargeScaleController(BaseEnv, StellarEngineEnvMixin):
         p, _ = self.pose_tracker()
         self.LSTM.update_visual_mesh((p[0], p[1]))
 
+    @property
+    def wheel_tracks_enabled(self) -> bool:
+        return self.LSTM.wheel_tracks is not None
+
+    @property
+    def wheel_tracks_delay(self) -> float:
+        return self.LSTM.wheel_tracks_cfg.delay
+
+    def deform_terrain(self, dt: float) -> None:
+        """
+        Presses the tracks of the robot's wheels (its target links) into the terrain.
+
+        Args:
+            dt (float): time since the last call (s).
+        """
+
+        rrg = self.robotManager.robot_RG
+        positions, orientations = rrg.get_pose()  # orientations: (w, x, y, z), without the spin of the wheels
+        forces = rrg.get_net_contact_forces()
+        if len(positions) == 0 or len(forces) != len(positions):
+            return
+        w, x, y, z = orientations[:, 0], orientations[:, 1], orientations[:, 2], orientations[:, 3]
+        yaws = np.arctan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+        self.LSTM.press_wheel_tracks(positions[:, :2], yaws, np.abs(forces[:, 2]), dt)
+
     def monitor_thread_is_alive(self) -> None:
         return self.LSTM.map_manager.hr_dem_gen.monitor_thread.thread.is_alive()
 

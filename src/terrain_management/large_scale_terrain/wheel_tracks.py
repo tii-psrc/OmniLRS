@@ -122,7 +122,7 @@ class WheelTracks:
         positions: np.ndarray,
         yaws: np.ndarray,
         loads: np.ndarray,
-        extra_sinkage: np.ndarray = None,
+        sinkage: np.ndarray = None,
     ) -> bool:
         """
         Presses the contact patch of every wheel into the DEM.
@@ -132,7 +132,8 @@ class WheelTracks:
             positions (np.ndarray): global x, y of the wheel centres (n, 2) (m).
             yaws (np.ndarray): heading of the wheels (n,) (rad).
             loads (np.ndarray): vertical wheel loads (n,) (N).
-            extra_sinkage (np.ndarray): sinkage to add to the static one, e.g. from slip (n,) (m).
+            sinkage (np.ndarray): sinkage of the wheels (n,) (m), e.g. from the wheel-soil model. If not
+                given: the static sinkage under the loads, in the soil of these settings.
 
         Returns:
             bool: True if the DEM changed.
@@ -140,9 +141,7 @@ class WheelTracks:
 
         s = self.settings
         res = s.resolution
-        depth = self.static_sinkage(loads)
-        if extra_sinkage is not None:
-            depth = depth + extra_sinkage
+        depth = self.static_sinkage(loads) if sinkage is None else np.asarray(sinkage, dtype=np.float64)
         depth = np.minimum(depth * s.depth_scale, s.max_depth)
         changed = False
         # offset between a global pixel and its index in the DEM (the DEM is aligned on the block grid)

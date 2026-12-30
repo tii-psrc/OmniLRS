@@ -73,7 +73,7 @@ class LargeScaleTerrainManager:
         yaws: np.ndarray,
         loads: np.ndarray,
         dt: float,
-        extra_sinkage: np.ndarray = None,
+        sinkage: np.ndarray = None,
     ) -> None:
         """
         Presses the tracks of the wheels into the high resolution DEM, and draws the terrain again when
@@ -84,7 +84,7 @@ class LargeScaleTerrainManager:
             yaws (np.ndarray): heading of the wheels (n,) (rad).
             loads (np.ndarray): vertical wheel loads (n,) (N).
             dt (float): time since the last call (s).
-            extra_sinkage (np.ndarray): sinkage to add to the static one, e.g. from slip (n,) (m).
+            sinkage (np.ndarray): sinkage of the wheels (n,) (m). If not given: static sinkage under the loads.
         """
 
         if self.wheel_tracks is None:
@@ -92,7 +92,7 @@ class LargeScaleTerrainManager:
         global_positions = np.asarray(positions, dtype=np.float64)[:, :2] + np.asarray(
             self.settings.starting_position, dtype=np.float64
         )
-        if self.wheel_tracks.stamp(self.map_manager.get_hr_dem(), global_positions, yaws, loads, extra_sinkage):
+        if self.wheel_tracks.stamp(self.map_manager.get_hr_dem(), global_positions, yaws, loads, sinkage):
             self.tracks_dirty = True
         self.time_since_tracks_refresh += dt
         if (

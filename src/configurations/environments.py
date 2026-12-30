@@ -195,6 +195,9 @@ class LargeScaleTerrainConf:
     # Wheel tracks pressed into the high resolution DEM: settings of WheelTracksConf (wheel_tracks.py),
     # e.g. {enabled: True, wheel_radius: 0.13, wheel_width: 0.085}. Off if empty.
     wheel_tracks: dict = dataclasses.field(default_factory=dict)
+    # Wheel-soil forces (slip, sinkage, getting stuck): settings of WheelSoilConf (physics/wheel_soil_model.py),
+    # e.g. {enabled: True, wheel_radius: 0.13, wheel_width: 0.085}. Off if empty.
+    terramechanics: dict = dataclasses.field(default_factory=dict)
 
     def __post_init__(self):
 

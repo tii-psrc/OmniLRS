@@ -3,10 +3,11 @@ __maintainer__ = "Louis Burtz"
 __email__ = "ljburtz@jaops.com"
 
 # Custom libs
+import numpy as np
 from geometry_msgs.msg import Pose
 
 # Loads ROS2 dependent libraries
-from std_msgs.msg import ColorRGBA, Float32
+from std_msgs.msg import ColorRGBA, Float32, Float32MultiArray, MultiArrayDimension
 
 from src.environments.large_scale_lunar import LargeScaleController
 from src.environments_wrappers.ros2.base_wrapper_ros2 import ROS_BaseManager
@@ -46,6 +47,30 @@ class ROS_LargeScaleManager(ROS_BaseManager):
         self.create_subscription(ColorRGBA, "/OmniLRS/Sun/Color", self.set_sun_color, 1)
         self.create_subscription(Float32, "/OmniLRS/Sun/ColorTemperature", self.set_sun_color_temperature, 1)
         self.create_subscription(Float32, "/OmniLRS/Sun/AngularSize", self.set_sun_angle, 1)
+
+        # slip, sinkage (m) and soil stiffness factor of every wheel (wheel-soil model), at 10 Hz
+        self.wheel_states_pub = self.create_publisher(Float32MultiArray, "/OmniLRS/Wheels/State", 1)
+        self.wheel_states_count = 0
+
+    def publish_wheel_states(self) -> None:
+        """
+        Publishes the state of the wheels in the wheel-soil model: a (3, n) array, rows slip, sinkage (m) and
+        soil stiffness factor, columns the robot's target links.
+        """
+
+        self.wheel_states_count += 1
+        if self.wheel_states_count % 6:
+            return
+        states = self.EC.get_wheel_states()
+        if states.shape[1] == 0:
+            return
+        msg = Float32MultiArray()
+        msg.layout.dim = [
+            MultiArrayDimension(label="slip,sinkage,softness", size=3, stride=states.size),
+            MultiArrayDimension(label="wheel", size=states.shape[1], stride=states.shape[1]),
+        ]
+        msg.data = states.astype(np.float32).ravel().tolist()
+        self.wheel_states_pub.publish(msg)
 
     def periodic_update(self, dt: float) -> None:
         """

@@ -2,9 +2,11 @@ __author__ = "Antoine Richard, Aleksa Stanivuk"
 __maintainer__ = "Louis Burtz"
 __email__ = "ljburtz@jaops.com"
 
+import os
 from typing import Dict, Tuple
 
 import numpy as np
+from pxr import PhysxSchema, Usd, UsdPhysics, UsdShade
 from scipy.spatial.transform import Rotation as SSTR
 
 from src.configurations.environments import LargeScaleTerrainConf
@@ -14,6 +16,7 @@ from src.environments.base_env import BaseEnv
 from src.environments.monitoring_cameras_manager import MonitoringCamerasManager
 from src.environments.static_assets_manager import StaticAssetsManager
 from src.environments.stellar_engine_env_mixin import StellarEngineEnvMixin
+from src.physics.wheel_soil_model import TerrainSoil, WheelSoilConf, WheelSoilModel
 from src.robots.robot import RobotManager
 from src.terrain_management.large_scale_terrain_manager import LargeScaleTerrainManager
 
@@ -51,6 +54,9 @@ class LargeScaleController(BaseEnv, StellarEngineEnvMixin):
         super().__init__(mode, **kwargs)
         self.scene_name = "/LargeScaleLunar"
         self.stage_settings = large_scale_terrain
+        self.wheel_soil_conf = WheelSoilConf(**(large_scale_terrain.terramechanics or {}))
+        self.wheel_soil = None
+        self.terrain_soil = None
         self.is_simulation_alive = is_simulation_alive
         self.close_simulation = close_simulation
 
@@ -83,30 +89,126 @@ class LargeScaleController(BaseEnv, StellarEngineEnvMixin):
         p, _ = self.pose_tracker()
         self.LSTM.update_visual_mesh((p[0], p[1]))
 
-    @property
-    def wheel_tracks_enabled(self) -> bool:
-        return self.LSTM.wheel_tracks is not None
+    # ==============================================================================
+    # Wheels on regolith: tracks and wheel-soil forces
+    # ==============================================================================
 
     @property
-    def wheel_tracks_delay(self) -> float:
+    def wheels_enabled(self) -> bool:
+        """True if the wheels need update_wheels() every physics step (tracks or wheel-soil forces)."""
+        return self.LSTM.wheel_tracks is not None or self.wheel_soil_conf.enabled
+
+    @property
+    def wheels_delay(self) -> float:
+        """Simulation time before the first update_wheels(): the robot is still settling (s)."""
         return self.LSTM.wheel_tracks_cfg.delay
 
-    def deform_terrain(self, dt: float) -> None:
+    def add_robot_manager(self, robotManager: RobotManager) -> None:
         """
-        Presses the tracks of the robot's wheels (its target links) into the terrain.
+        Adds the robot manager to the environment.
 
         Args:
-            dt (float): time since the last call (s).
+            robotManager (RobotManager): The robot manager to be added.
+        """
+
+        super().add_robot_manager(robotManager)
+        self.pose_tracker = self.robotManager.robot.get_pose  # is later called as a function, thus now does not have ()
+        if self.wheel_soil_conf.enabled:
+            self._set_wheel_contact_friction(self.wheel_soil_conf.wheel_friction)
+
+    def _set_wheel_contact_friction(self, friction: float) -> None:
+        """
+        The wheel-soil model supplies the forces in the ground plane: the PhysX contacts of the wheels (the
+        robot's target links) only carry the load, with this friction whatever the other body is made of.
+        """
+
+        material_path = "/World/Looks/wheel_soil_contact"
+        material = UsdShade.Material.Define(self.stage, material_path)
+        api = UsdPhysics.MaterialAPI.Apply(material.GetPrim())
+        api.CreateStaticFrictionAttr(friction)
+        api.CreateDynamicFrictionAttr(friction)
+        api.CreateRestitutionAttr(0.0)
+        physx_api = PhysxSchema.PhysxMaterialAPI.Apply(material.GetPrim())
+        physx_api.CreateFrictionCombineModeAttr("min")
+        physx_api.CreateRestitutionCombineModeAttr("min")
+        rrg = self.robotManager.robot_RG
+        for link in rrg.target_links:
+            link_prim = self.stage.GetPrimAtPath(os.path.join(rrg.root_path, rrg.robot_name, link))
+            for prim in Usd.PrimRange(link_prim):
+                if prim.HasAPI(UsdPhysics.CollisionAPI):
+                    UsdShade.MaterialBindingAPI.Apply(prim).Bind(
+                        material, UsdShade.Tokens.strongerThanDescendants, "physics"
+                    )
+
+    def update_wheels(self, dt: float) -> None:
+        """
+        To call every physics step: applies the forces of the soil on the robot's wheels (its target links)
+        and presses their tracks into the terrain.
+
+        Args:
+            dt (float): the physics time step (s).
         """
 
         rrg = self.robotManager.robot_RG
-        positions, orientations = rrg.get_pose()  # orientations: (w, x, y, z), without the spin of the wheels
-        forces = rrg.get_net_contact_forces()
-        if len(positions) == 0 or len(forces) != len(positions):
+        if rrg is None or rrg.links is None:
             return
-        w, x, y, z = orientations[:, 0], orientations[:, 1], orientations[:, 2], orientations[:, 3]
-        yaws = np.arctan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
-        self.LSTM.press_wheel_tracks(positions[:, :2], yaws, np.abs(forces[:, 2]), dt)
+        positions, orientations = rrg.get_pose()  # orientations: (w, x, y, z), without the spin of the wheels
+        contact_forces = rrg.get_net_contact_forces()
+        n = len(positions)
+        if n == 0 or len(contact_forces) != n:
+            return
+        rotations = SSTR.from_quat(orientations[:, [1, 2, 3, 0]])
+        axle = rotations.apply([0.0, 1.0, 0.0])
+        # The surface the wheel stands on: normal along the contact force (the contact is frictionless when the
+        # wheel-soil model is on), so that a wheel also pulls itself up a rock or a crater wall. Without a
+        # contact: the wheel's own "up".
+        loads = np.linalg.norm(contact_forces, axis=1)
+        up = np.cross(rotations.apply([1.0, 0.0, 0.0]), axle)
+        touching = loads > 1e-3
+        normal = np.where(touching[:, None], contact_forces / np.maximum(loads, 1e-9)[:, None], up)
+        normal = np.where((np.einsum("ij,ij->i", normal, up) > 0.2)[:, None], normal, up)
+        heading = np.cross(axle, normal)
+        heading /= np.linalg.norm(heading, axis=1, keepdims=True)
+        side = np.cross(normal, heading)
+        yaws = np.arctan2(heading[:, 1], heading[:, 0])
+        sinkage = None
+
+        if self.wheel_soil_conf.enabled:
+            if self.wheel_soil is None or len(self.wheel_soil.sinkage) != n:
+                self.wheel_soil = WheelSoilModel(self.wheel_soil_conf, n)
+                self.terrain_soil = TerrainSoil(self.wheel_soil_conf.terrain, self.get_terrain_height)
+            radius = self.wheel_soil_conf.wheel_radius
+            linear, angular = rrg.get_velocities()
+            softness = np.array([self.terrain_soil.factor(p[0], p[1]) for p in positions])
+            forward, lateral = self.wheel_soil.step(
+                loads,
+                np.einsum("ij,ij->i", linear, heading),
+                np.einsum("ij,ij->i", linear, side),
+                radius * np.einsum("ij,ij->i", angular, axle),
+                softness,
+                dt,
+            )
+            forces = forward[:, None] * heading + lateral[:, None] * side
+            # at the contact point, in the world frame: the force also turns the wheel and leans the rover
+            rrg.links.apply_forces_and_torques_at_pos(
+                forces=forces.astype(np.float32),
+                positions=(positions - radius * normal).astype(np.float32),
+                local_frame=False,
+            )
+            sinkage = self.wheel_soil.sinkage
+
+        self.LSTM.press_wheel_tracks(positions[:, :2], yaws, loads, dt, sinkage)
+
+    def get_wheel_states(self) -> np.ndarray:
+        """
+        Returns:
+            np.ndarray: slip, sinkage (m) and soil stiffness factor of every wheel, (3, n). Empty without
+                the wheel-soil model.
+        """
+
+        if self.wheel_soil is None:
+            return np.zeros((3, 0))
+        return np.stack([self.wheel_soil.slip, self.wheel_soil.sinkage, self.wheel_soil.softness])
 
     def monitor_thread_is_alive(self) -> None:
         return self.LSTM.map_manager.hr_dem_gen.monitor_thread.thread.is_alive()
@@ -141,17 +243,6 @@ class LargeScaleController(BaseEnv, StellarEngineEnvMixin):
 
         if self.MCM:
             self.MCM.spawn(get_height_func=self.get_terrain_height)
-
-    def add_robot_manager(self, robotManager: RobotManager) -> None:
-        """
-        Adds the robot manager to the environment.
-
-        Args:
-            robotManager (RobotManager): The robot manager to be added.
-        """
-
-        super().add_robot_manager(robotManager)
-        self.pose_tracker = self.robotManager.robot.get_pose  # is later called as a function, thus now does not have ()
 
     # ==============================================================================
     # Terrain info
